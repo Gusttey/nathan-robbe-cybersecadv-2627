@@ -1,3 +1,5 @@
 # Gitleaks Baseline Ignore File
 # Voeg hier fingerprints of paden toe van bestaande tokens/geheimen in de starter app.
 # Formaat: <commit-sha>:<pad>:<regelnummer> of specifieke fingerprint
+# False positive: de regel generic-api-key ziet 'key' in 'keycloak' (KC_DB_URL), er staat geen geheim op die regel.
+0e55e7d8f36efc0023d21536aeab6f2a0921390d:docker-compose.yml:generic-api-key:90
