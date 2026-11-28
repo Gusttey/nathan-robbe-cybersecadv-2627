@@ -1,6 +1,7 @@
 // De schermen van Unbreakable. Navigeren gebeurt met het deel na # in de URL.
 
-import { api, currentUser, setUser } from './api.js';
+import { api } from './api.js';
+import { initAuth, logout, username } from './auth.js';
 import { encrypt, decrypt, computeMac, verifyMac } from './crypto.js';
 
 const app = document.getElementById('app');
@@ -21,53 +22,42 @@ function formatDate(value) {
 }
 
 function showWho() {
-    const user = currentUser();
-    document.getElementById('who').innerHTML = user
-        ? `Je bent <strong>${escapeHtml(user)}</strong> (<a href="#/">wisselen</a>)`
+    const user = username();
+    const who = document.getElementById('who');
+    who.innerHTML = user
+        ? `Je bent <strong>${escapeHtml(user)}</strong> (<a href="#" id="logout">uitloggen</a>)`
         : '';
+    const link = document.getElementById('logout');
+    if (link) {
+        link.addEventListener('click', (event) => {
+            event.preventDefault();
+            logout();
+        });
+    }
 }
 
-// ------------------------------------------------------------------ naam kiezen
+// ------------------------------------------------------------------ start
 
-function renderLogin() {
-    const user = currentUser();
+function renderHome() {
     app.innerHTML = `
         <div class="text-center mb-5">
             <h1 class="display-4">Unbreakable</h1>
             <p class="lead">Berichten die niemand anders kan lezen. Dat is toch de bedoeling.</p>
-        </div>
-        <div class="row justify-content-center">
-            <div class="col-md-5">
-                ${user ? `<p>Je gebruikt Unbreakable als <strong>${escapeHtml(user)}</strong>.
-                          <a href="#/inbox">Naar je inbox</a></p>
-                          <p>Iemand anders? Vul hieronder een andere naam in.</p>` : ''}
-                <form id="login">
-                    <div class="form-group">
-                        <label for="name">Wie ben je?</label>
-                        <input id="name" class="form-control" placeholder="bijvoorbeeld Anna"
-                               required minlength="2" maxlength="40" />
-                    </div>
-                    <button type="submit" class="btn btn-primary">Verder</button>
-                </form>
-            </div>
+            <p>Je bent aangemeld als <strong>${escapeHtml(username())}</strong>.</p>
+            <p><a href="#/inbox" class="btn btn-primary">Naar je inbox</a></p>
         </div>`;
-
-    document.getElementById('login').addEventListener('submit', (event) => {
-        event.preventDefault();
-        setUser(document.getElementById('name').value.trim());
-        location.hash = '#/inbox';
-    });
 }
 
 // ------------------------------------------------------------------ inbox
 
 async function renderInbox(params) {
-    const user = currentUser();
+    const user = username();
     const from = params.get('from') || '';
 
+    // Welke berichten je ziet, beslist de PDP op de server. Ook bij het filteren.
     const all = await api.inbox();
     const senders = [...new Set(all.map(m => m.sender))].sort();
-    const messages = all.filter(m => !from || m.sender === from);
+    const messages = from ? await api.inbox(from) : all;
 
     app.innerHTML = `
         <h1>Inbox van ${escapeHtml(user)}</h1>
@@ -190,9 +180,54 @@ async function renderMessage(id) {
 
     document.getElementById('delete').addEventListener('click', async () => {
         if (confirm('Ben je zeker dat je dit bericht wil verwijderen?')) {
-            await api.remove(id);
-            location.hash = '#/inbox';
+            const result = document.getElementById('result');
+            try {
+                await api.remove(id);
+                location.hash = '#/inbox';
+            } catch (error) {
+                // Enkel de afzender mag verwijderen; als ontvanger krijg je hier een weigering.
+                result.className = 'alert alert-danger message-body my-3';
+                result.textContent = error.message;
+            }
         }
+    });
+}
+
+// ------------------------------------------------------------------ verzonden
+
+async function renderSent() {
+    const messages = await api.sent();
+
+    const rows = messages.map(m => `
+        <tr>
+            <td>${escapeHtml(m.recipient)}</td>
+            <td>${formatDate(m.sentAt)}</td>
+            <td><button class="btn btn-sm btn-outline-danger" data-id="${escapeHtml(m.id)}">Verwijderen</button></td>
+        </tr>`).join('');
+
+    app.innerHTML = `
+        <h1>Verzonden berichten</h1>
+        <p class="text-muted">Een verstuurd bericht kan je niet meer lezen, enkel verwijderen.</p>
+        <div id="error" class="alert alert-danger" hidden></div>
+        ${messages.length
+            ? `<table class="table">
+                   <thead><tr><th>Aan</th><th>Verzonden</th><th></th></tr></thead>
+                   <tbody>${rows}</tbody>
+               </table>`
+            : '<p class="text-muted">Geen verzonden berichten.</p>'}`;
+
+    app.querySelectorAll('button[data-id]').forEach(button => {
+        button.addEventListener('click', async () => {
+            if (!confirm('Ben je zeker dat je dit bericht wil verwijderen?')) return;
+            try {
+                await api.remove(button.dataset.id);
+                await renderSent();
+            } catch (error) {
+                const box = document.getElementById('error');
+                box.textContent = error.message;
+                box.hidden = false;
+            }
+        });
     });
 }
 
@@ -203,7 +238,7 @@ async function renderNew() {
 
     app.innerHTML = `
         <h1>Nieuw bericht</h1>
-        <p class="text-muted">Van: ${escapeHtml(currentUser())}</p>
+        <p class="text-muted">Van: ${escapeHtml(username())}</p>
         <div class="row">
             <div class="col-md-8">
                 <form id="compose" autocomplete="off">
@@ -294,17 +329,16 @@ async function route() {
 
     try {
         if (path === '/' || path === '') {
-            return renderLogin();
+            return renderHome();
         }
         if (path === '/over') {
             return renderAbout();
         }
-        if (!currentUser()) {
-            location.hash = '#/';
-            return;
-        }
         if (path === '/inbox') {
             return await renderInbox(params);
+        }
+        if (path === '/verzonden') {
+            return await renderSent();
         }
         if (path === '/nieuw') {
             return await renderNew();
@@ -319,5 +353,20 @@ async function route() {
     }
 }
 
-window.addEventListener('hashchange', route);
-route();
+// Eerst aanmelden bij Keycloak, pas daarna de schermen tonen.
+async function start() {
+    try {
+        const user = await initAuth();
+        if (!user) {
+            return; // de browser gaat naar Keycloak
+        }
+    } catch (error) {
+        app.innerHTML = `<div class="alert alert-danger">${escapeHtml(error.message)}</div>`;
+        return;
+    }
+
+    window.addEventListener('hashchange', route);
+    route();
+}
+
+start();

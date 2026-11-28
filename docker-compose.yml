@@ -28,8 +28,16 @@ services:
       - AUTO_LETS_ENCRYPT=yes
       - DISABLE_DEFAULT_SERVER=yes
       - USE_REVERSE_PROXY=yes
+      # Alles gaat naar de app...
       - REVERSE_PROXY_URL=/
       - REVERSE_PROXY_HOST=http://app:8080
+      # ...behalve de publieke delen van Keycloak: de realm unbreakable en de statische bestanden.
+      # De admin console (/auth/admin) en de realm master blijven zo onbereikbaar van buitenaf.
+      # Een regex-locatie, zodat BunkerWeb geen X-Forwarded-Prefix meestuurt.
+      - REVERSE_PROXY_URL_1=^/auth/(realms/unbreakable|resources)/
+      - REVERSE_PROXY_HOST_1=http://keycloak:8080
+      # Standaard laat BunkerWeb geen DELETE toe, en die heeft de API nodig.
+      - ALLOWED_METHODS=GET|POST|HEAD|DELETE
       - USE_API=yes
       - API_WHITELIST_IP=127.0.0.0/8 10.20.30.0/24
       - USE_IPV6=yes
@@ -41,12 +49,24 @@ services:
     build: ./app
     environment:
       ConnectionStrings__Unbreakable: "Host=db;Port=5432;Database=${POSTGRES_DB};Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}"
+      # Het token moet van deze issuer komen (de publieke URL van Keycloak)...
+      Keycloak__Authority: "https://${SERVER_NAME}/auth/realms/unbreakable"
+      # ...maar de sleutels halen we rechtstreeks bij Keycloak, over het interne netwerk.
+      Keycloak__MetadataAddress: "http://keycloak:8080/auth/realms/unbreakable/.well-known/openid-configuration"
+      Keycloak__RequireHttpsMetadata: "false"
+      Keycloak__Audience: "unbreakable-api"
+      OpenFga__ApiUrl: "http://openfga:8080"
+      OpenFga__ApiToken: "${OPENFGA_API_KEY}"
+      OpenFga__StoreName: "unbreakable"
     depends_on:
       - db
+      - keycloak
+      - openfga
     restart: unless-stopped
     networks:
       - bw-services
       - db-net
+      - openfga-net
 
   db:
     image: postgres:17
@@ -60,9 +80,109 @@ services:
     networks:
       - db-net
 
+  # ------------------------------------------------------------------ identity provider
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.2
+    command: ["start", "--import-realm"]
+    environment:
+      KC_DB: postgres
+      KC_DB_URL: "jdbc:postgresql://keycloak-db:5432/keycloak"
+      KC_DB_USERNAME: keycloak
+      KC_DB_PASSWORD: "${KEYCLOAK_DB_PASSWORD}"
+      # Keycloak draait achter BunkerWeb op https://<server>/auth.
+      KC_HOSTNAME: "https://${SERVER_NAME}/auth"
+      KC_HTTP_RELATIVE_PATH: /auth
+      KC_HTTP_ENABLED: "true"
+      KC_PROXY_HEADERS: xforwarded
+      # De app haalt de sleutels intern op via http://keycloak:8080.
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+      KC_HEALTH_ENABLED: "true"
+      KC_BOOTSTRAP_ADMIN_USERNAME: "${KEYCLOAK_ADMIN_USER:-admin}"
+      KC_BOOTSTRAP_ADMIN_PASSWORD: "${KEYCLOAK_ADMIN_PASSWORD}"
+      # Wordt ingevuld in de realm-import (redirect URI en web origin).
+      SERVER_NAME: "${SERVER_NAME}"
+    volumes:
+      - ./keycloak/unbreakable-realm.json:/opt/keycloak/data/import/unbreakable-realm.json:ro
+    depends_on:
+      - keycloak-db
+    restart: unless-stopped
+    networks:
+      - bw-services
+      - keycloak-net
+
+  keycloak-db:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: keycloak
+      POSTGRES_USER: keycloak
+      POSTGRES_PASSWORD: "${KEYCLOAK_DB_PASSWORD}"
+    volumes:
+      - keycloak-db:/var/lib/postgresql/data
+    restart: unless-stopped
+    networks:
+      - keycloak-net
+
+  # ------------------------------------------------------------------ policy decision point
+
+  openfga-migrate:
+    image: openfga/openfga:v1.23.0
+    command: migrate
+    environment:
+      OPENFGA_DATASTORE_ENGINE: postgres
+      OPENFGA_DATASTORE_URI: "postgres://openfga-db:5432/openfga?sslmode=disable"
+      OPENFGA_DATASTORE_USERNAME: openfga
+      OPENFGA_DATASTORE_PASSWORD: "${OPENFGA_DB_PASSWORD}"
+    depends_on:
+      openfga-db:
+        condition: service_healthy
+    restart: "no"
+    networks:
+      - openfga-db-net
+
+  openfga:
+    image: openfga/openfga:v1.23.0
+    command: run
+    environment:
+      OPENFGA_DATASTORE_ENGINE: postgres
+      OPENFGA_DATASTORE_URI: "postgres://openfga-db:5432/openfga?sslmode=disable"
+      OPENFGA_DATASTORE_USERNAME: openfga
+      OPENFGA_DATASTORE_PASSWORD: "${OPENFGA_DB_PASSWORD}"
+      # Enkel wie de sleutel kent (de app), mag vragen stellen of tuples schrijven.
+      OPENFGA_AUTHN_METHOD: preshared
+      OPENFGA_AUTHN_PRESHARED_KEYS: "${OPENFGA_API_KEY}"
+      OPENFGA_PLAYGROUND_ENABLED: "false"
+      OPENFGA_LOG_FORMAT: json
+    depends_on:
+      openfga-migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    networks:
+      - openfga-net
+      - openfga-db-net
+
+  openfga-db:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: openfga
+      POSTGRES_USER: openfga
+      POSTGRES_PASSWORD: "${OPENFGA_DB_PASSWORD}"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U openfga -d openfga"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    volumes:
+      - openfga-db:/var/lib/postgresql/data
+    restart: unless-stopped
+    networks:
+      - openfga-db-net
+
 volumes:
   dbdata:
   bw-storage:
+  keycloak-db:
+  openfga-db:
 
 networks:
   bw-universe:
@@ -72,3 +192,6 @@ networks:
         - subnet: 10.20.30.0/24
   bw-services:
   db-net:
+  keycloak-net:
+  openfga-net:
+  openfga-db-net:

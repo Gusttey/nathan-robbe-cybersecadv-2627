@@ -7,11 +7,13 @@ public class Message
 {
     public int Id { get; set; }
 
+    // Het Keycloak-id (claim sub) van de afzender. De naam staat in de tabel Users.
     [Required]
     [StringLength(40, MinimumLength = 2)]
     [Display(Name = "Van")]
     public string Sender { get; set; }
 
+    // Het Keycloak-id (claim sub) van de ontvanger.
     [Required]
     [StringLength(40, MinimumLength = 2)]
     [Display(Name = "Aan")]
