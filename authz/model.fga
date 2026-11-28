@@ -1,0 +1,15 @@
+model
+  schema 1.1
+
+# Een gebruiker is iemand uit Keycloak. Het id is de claim `sub` uit het access token.
+type user
+
+# Een bericht. Het id is het Id uit de tabel Messages.
+type message
+  relations
+    define sender: [user]
+    define recipient: [user]
+    # Enkel de ontvanger mag een bericht lezen (ook in de inbox, het zoeken en de export).
+    define can_read: recipient
+    # Enkel de afzender mag een bericht verwijderen.
+    define can_delete: sender
