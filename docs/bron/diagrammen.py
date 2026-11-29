@@ -5,11 +5,13 @@
 # De dreigingen (T-nummers) en flows (F-nummers) komen overeen met docs/threat-model.md.
 # Pas je daar iets aan, pas het dan ook hier aan.
 
+import os
 import subprocess
 from pathlib import Path
 
 DOCS = Path(__file__).resolve().parent.parent
-FONT = "Segoe UI"
+# Op Linux zonder Segoe UI: DIAGRAM_FONT="DejaVu Sans" python docs/bron/diagrammen.py
+FONT = os.environ.get("DIAGRAM_FONT", "Segoe UI")
 
 # Status van een dreiging, met de kleur van de badge.
 GROEN, ORANJE, ROOD = "#1b7f3b", "#c66a00", "#c62828"
@@ -21,16 +23,16 @@ STATUS_TEKST = {
 
 # Nummer: (STRIDE, korte omschrijving, status)
 DREIGINGEN = {
-    1: ("S", "Andere naam in X-User", ROOD),
+    1: ("S", "Andere naam in X-User (weg)", GROEN),
     2: ("I", "Afluisteren / MitM op het netwerk", GROEN),
     3: ("T", "Ciphertext of regelnummer wijzigen in DB", GROEN),
     4: ("T", "Kwaadaardige code of dependency", GROEN),
     5: ("R", "Beheerder wist logs", ROOD),
     6: ("R", "Verzender ontkent bericht", ROOD),
     7: ("I", "Beheerder leest berichten in DB", GROEN),
-    8: ("I", "Geheimen in config en repo", ROOD),
+    8: ("I", "Geheimen in config, repo en .env", ROOD),
     9: ("D", "HTTP flood", ORANJE),
-    10: ("E", "Andermans bericht via id (IDOR)", ROOD),
+    10: ("E", "Andermans bericht via id (IDOR)", GROEN),
     11: ("E", "Code op runner via pull request", GROEN),
     12: ("E", "Aanval omzeilt de WAF", ORANJE),
     13: ("E", "App container draait als root", ROOD),
@@ -39,11 +41,21 @@ DREIGINGEN = {
     16: ("S", "HMAC-sleutel gelekt", ORANJE),
     17: ("I", "Sleutels met zwakke generator", ORANJE),
     18: ("T", "Server levert aangepaste JavaScript", ROOD),
-    19: ("I", "XSS steelt ingetypte sleutels", ORANJE),
-    20: ("S", "Afzender in DB vervalst", ROOD),
+    19: ("I", "XSS steelt sleutels of token", ORANJE),
+    20: ("S", "Afzender in DB vervalst", ORANJE),
     21: ("S", "Rij gekopieerd (replay)", ORANJE),
-    22: ("D", "Rij verwijderd", ROOD),
+    22: ("D", "Rij verwijderd door beheerder", ROOD),
     23: ("I", "Metadata en lengte zichtbaar", ROOD),
+    24: ("S", "Access of refresh token gestolen", ORANJE),
+    25: ("S", "Wachtwoord raden op Keycloak", ORANJE),
+    26: ("S", "Vals of verkeerd token aanvaard", GROEN),
+    27: ("S", "Authorization code onderschept", GROEN),
+    28: ("E", "Overname van Keycloak (admin)", ORANJE),
+    29: ("T", "Tuples in OpenFGA aangepast", ORANJE),
+    30: ("D", "Keycloak of OpenFGA valt uit", ROOD),
+    31: ("T", "Bericht en tuples niet in sync", ORANJE),
+    32: ("I", "Gebruikersnamen raden", ORANJE),
+    33: ("E", "Veranderlijke claim als id", GROEN),
 }
 
 
@@ -51,14 +63,18 @@ def esc(text):
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
-def badges(numbers):
-    """Een rij gekleurde T-badges als HTML-tabelcellen."""
-    cells = "".join(
-        f'<TD BGCOLOR="{DREIGINGEN[n][2]}" STYLE="rounded" FIXEDSIZE="TRUE" WIDTH="36" HEIGHT="22">'
-        f'<FONT COLOR="white" POINT-SIZE="10"><B>T{n}</B></FONT></TD>'
-        for n in numbers
-    )
-    return f'<TABLE BORDER="0" CELLSPACING="3" CELLPADDING="0"><TR>{cells}</TR></TABLE>'
+def badges(numbers, per_row=5):
+    """Gekleurde T-badges als HTML-tabel, maximaal per_row badges per rij."""
+    numbers = list(numbers)
+    rows = ""
+    for start in range(0, len(numbers), per_row):
+        cells = "".join(
+            f'<TD BGCOLOR="{DREIGINGEN[n][2]}" STYLE="rounded" FIXEDSIZE="TRUE" WIDTH="36" HEIGHT="22">'
+            f'<FONT COLOR="white" POINT-SIZE="10"><B>T{n}</B></FONT></TD>'
+            for n in numbers[start:start + per_row]
+        )
+        rows += f"<TR>{cells}</TR>"
+    return f'<TABLE BORDER="0" CELLSPACING="3" CELLPADDING="0">{rows}</TABLE>'
 
 
 def label(title, sub="", threats=(), title_color="#1f2933"):
@@ -95,13 +111,13 @@ HEADER = f"""
 ARCHITECTUUR = f"""digraph architectuur {{
   {HEADER}
   rankdir=LR; nodesep=0.5; ranksep=0.9; newrank=true; compound=true;
-  labelloc=t; label=<<FONT POINT-SIZE="20"><B>Unbreakable: architectuur</B></FONT><BR/><FONT POINT-SIZE="11" COLOR="#52606d">stand na opdracht 3 · berichten worden in de browser versleuteld</FONT>>;
+  labelloc=t; label=<<FONT POINT-SIZE="20"><B>Unbreakable: architectuur</B></FONT><BR/><FONT POINT-SIZE="11" COLOR="#52606d">stand na opdracht 4 · inloggen via Keycloak, autorisatie via OpenFGA</FONT>>;
   node [shape=box, style="rounded,filled", fillcolor="white", penwidth=1.4];
 
   subgraph cluster_users {{
     label=<<B>Gebruikers</B>>; style="rounded,filled"; fillcolor="#eef4fb"; color="#9fb3c8";
-    verzender [label={label("Browser verzender", "SPA: app.js, api.js, crypto.js\nmodulo 37 + HMAC SHA256 (Web Crypto)")}, color="#2f6fb0"];
-    ontvanger [label={label("Browser ontvanger", "SPA: MAC controleren\nen ontsleutelen")}, color="#2f6fb0"];
+    verzender [label={label("Browser verzender", "SPA: app.js, auth.js, api.js, crypto.js\nOIDC + PKCE, modulo 37 + HMAC SHA256")}, color="#2f6fb0"];
+    ontvanger [label={label("Browser ontvanger", "SPA: inloggen, MAC controleren\nen ontsleutelen")}, color="#2f6fb0"];
   }}
 
   subgraph cluster_oob {{
@@ -113,10 +129,14 @@ ARCHITECTUUR = f"""digraph architectuur {{
     label=<<B>Server</B> · Linux VM (IPv6) · Docker Compose>; style="rounded,filled"; fillcolor="#f2f5f8"; color="#829ab1"; penwidth=1.6;
     bunkerweb [label={label("BunkerWeb 1.6", "WAF + reverse proxy\nTLS (Let's Encrypt), ModSecurity")}, color="#7b3fa0"];
     scheduler [label={label("BunkerWeb scheduler", "configuratie, certificaten")}, color="#7b3fa0"];
-    app [label={label("App container", "ASP.NET Core (.NET 10)\nstatische SPA + /api, poort 8080")}, color="#1f7a8c"];
-    db [label={label("PostgreSQL 17", "tabel Messages: Sender, Recipient,\nCiphertext, KeyLine, Mac, SentAt")}, shape=cylinder, color="#1f7a8c"];
+    app [label={label("App container (PEP)", "ASP.NET Core (.NET 10)\nstatische SPA + /api, poort 8080\ncontroleert access token")}, color="#1f7a8c"];
+    db [label={label("PostgreSQL 17 (db)", "Messages: Sender/Recipient (sub),\nCiphertext, KeyLine, Mac, SentAt\nUsers: sub, gebruikersnaam")}, shape=cylinder, color="#1f7a8c"];
+    keycloak [label={label("Keycloak 26.8 (IdP)", "realm unbreakable, client unbreakable-spa\ncode flow + PKCE S256")}, color="#b7472a"];
+    kcdb [label={label("PostgreSQL (keycloak-db)", "gebruikers, hashes, sessies")}, shape=cylinder, color="#b7472a"];
+    openfga [label={label("OpenFGA 1.23 (PDP)", "model: sender, recipient\ncan_read, can_delete")}, color="#2b7a3d"];
+    fgadb [label={label("PostgreSQL (openfga-db)", "tuples en model")}, shape=cylinder, color="#2b7a3d"];
     runner [label={label("Self-hosted runner", "GitHub Actions, user runner")}, color="#486581"];
-    env [label={label(".env", "databankgegevens, SERVER_NAME")}, shape=note, style=filled, color="#486581"];
+    env [label={label(".env", "DB-wachtwoorden, admin Keycloak,\npreshared key OpenFGA, SERVER_NAME")}, shape=note, style=filled, color="#486581"];
   }}
 
   subgraph cluster_github {{
@@ -127,10 +147,16 @@ ARCHITECTUUR = f"""digraph architectuur {{
 
   developer [label={label("Developer", "Robbe / Nathan")}, color="#486581"];
 
-  verzender -> bunkerweb [label={flow(2, "HTTPS 443: ciphertext, regel, MAC")}];
+  verzender -> bunkerweb [label={flow(2, "HTTPS 443: ciphertext, regel, MAC + Bearer token")}];
   bunkerweb -> ontvanger [label={flow(2, "HTTPS 443: zelfde gegevens")}];
+  verzender -> bunkerweb [label={flow(12, "HTTPS 443: OIDC login, code + PKCE")}, color="#b7472a"];
   bunkerweb -> app [label={flow(3, "HTTP 8080 · bw-services")}];
+  bunkerweb -> keycloak [label={flow(12, "/auth/realms/unbreakable · bw-services")}, color="#b7472a"];
   app -> db [label={flow(4, "SQL 5432 · db-net")}];
+  app -> keycloak [label={flow(13, "JWKS (publieke sleutels)")}, style=dashed, color="#b7472a"];
+  app -> openfga [label={flow(14, "Check / ListObjects / tuples · openfga-net, preshared key")}, color="#2b7a3d"];
+  keycloak -> kcdb [label={flow(15, "JDBC 5432 · keycloak-net")}];
+  openfga -> fgadb [label={flow(16, "SQL 5432 · openfga-db-net")}];
   scheduler -> bunkerweb [label={flow(11, "API · bw-universe")}, style=dashed];
   codeboek -> verzender [label={flow(5, "vooraf, buiten de app", color="#9c6500")}, style=dashed, color="#d69e2e"];
   codeboek -> ontvanger [label={flow(5, "vooraf, buiten de app", color="#9c6500")}, style=dashed, color="#d69e2e"];
@@ -184,12 +210,12 @@ NOTE = 'shape=note, style=filled, fillcolor="#fffaf0", color="#9c6500", penwidth
 THREAT_MODEL = f"""digraph threat_model {{
   {HEADER}
   rankdir=LR; nodesep=0.45; ranksep=0.8; newrank=true;
-  labelloc=t; label=<<FONT POINT-SIZE="20"><B>Unbreakable: threat model (STRIDE)</B></FONT><BR/><FONT POINT-SIZE="11" COLOR="#52606d">stand na opdracht 3 · T-nummers komen overeen met docs/threat-model.md</FONT>>;
+  labelloc=t; label=<<FONT POINT-SIZE="20"><B>Unbreakable: threat model (STRIDE)</B></FONT><BR/><FONT POINT-SIZE="11" COLOR="#52606d">stand na opdracht 4 · T-nummers komen overeen met docs/threat-model.md</FONT>>;
 
   subgraph cluster_client {{
     label=<<B>Vertrouwensgrens: apparaat van de gebruiker</B>>; {BOUNDARY}
     gebruiker [label={label("Gebruiker", "verzender of ontvanger")}, {ENTITY}];
-    spa [label={label("SPA in de browser", "mod 37 versleutelen, HMAC, verify\nbericht en sleutels enkel lokaal", (18, 19))}, {PROCESS}];
+    spa [label={label("SPA in de browser", "mod 37 versleutelen, HMAC, verify\nbericht, sleutels en tokens enkel lokaal", (18, 19, 24))}, {PROCESS}];
   }}
 
   subgraph cluster_oob {{
@@ -203,10 +229,14 @@ THREAT_MODEL = f"""digraph threat_model {{
     subgraph cluster_docker {{
       label=<<B>Vertrouwensgrens: Docker netwerken</B>>; {BOUNDARY}
       waf [label={label("BunkerWeb WAF", "TLS, ModSecurity, rate limiting", (9, 12))}, {PROCESS}];
-      api [label={label("App: SPA + API", "levert de JavaScript, bewaart rijen", (1, 6, 10, 13))}, {PROCESS}];
+      api [label={label("App: SPA + API (PEP)", "controleert token, vraagt PDP, bewaart rijen", (1, 6, 10, 13, 26, 31, 32, 33))}, {PROCESS}];
       db [label={label("PostgreSQL", "ciphertext, regel, MAC + metadata", (3, 7, 20, 21, 22, 23))}, {STORE}];
+      keycloak [label={label("Keycloak (IdP)", "login, tokens, realm unbreakable", (25, 27, 28, 30))}, {PROCESS}, color="#b7472a"];
+      kcdb [label={label("keycloak-db", "gebruikers, hashes")}, {STORE}];
+      openfga [label={label("OpenFGA (PDP)", "Check, ListObjects, tuples", (29, 30))}, {PROCESS}, color="#2b7a3d"];
+      fgadb [label={label("openfga-db", "tuples: wie stuurde naar wie", (23,))}, {STORE}];
     }}
-    config [label={label("Config", ".env en appsettings.json", (8,))}, {NOTE}];
+    config [label={label("Config", ".env (ook Keycloak en OpenFGA)\nen appsettings.json", (8,))}, {NOTE}];
     logs [label={label("Logs", "Docker en BunkerWeb", (5,))}, {NOTE}];
     runner [label={label("Self-hosted runner", "deploy na geslaagde scans", (11,))}, {PROCESS}];
   }}
@@ -224,7 +254,13 @@ THREAT_MODEL = f"""digraph threat_model {{
   gebruiker -> spa [label={flow(1, "bericht + sleutels, lokaal")}];
   codeboek -> gebruiker [label={flow(5, "vooraf uitwisselen", color="#9c6500")}, style=dashed, color="#d69e2e"];
   hmac -> gebruiker [label={flow(5, "vooraf uitwisselen", color="#9c6500")}, style=dashed, color="#d69e2e"];
-  spa -> waf [label={flow(2, "HTTPS 443: ciphertext, regel, MAC, X-User", (2,))}];
+  spa -> waf [label={flow(2, "HTTPS 443: ciphertext, regel, MAC, Bearer token", (2,))}];
+  spa -> waf [label={flow(12, "HTTPS 443: OIDC code flow + PKCE", (27,))}, color="#b7472a"];
+  waf -> keycloak [label={flow(12, "HTTP 8080, enkel realm unbreakable")}, color="#b7472a"];
+  api -> keycloak [label={flow(13, "JWKS")}, style=dashed, color="#b7472a"];
+  api -> openfga [label={flow(14, "preshared key, openfga-net")}, color="#2b7a3d"];
+  keycloak -> kcdb [label={flow(15, "JDBC")}];
+  openfga -> fgadb [label={flow(16, "SQL")}];
   waf -> spa [label={flow(2, "HTTPS 443: JavaScript + berichten", (18,))}];
   waf -> api [label={flow(3, "HTTP 8080, intern")}];
   api -> db [label={flow(4, "SQL 5432, wachtwoord uit .env")}];
@@ -237,6 +273,8 @@ THREAT_MODEL = f"""digraph threat_model {{
   beheerder -> db [label={flow(10, "SSH 22, beheerrechten", color="#c62828")}, style=dashed, color="#c62828"];
   beheerder -> api [style=dashed, color="#c62828"];
   beheerder -> logs [style=dashed, color="#c62828"];
+  beheerder -> keycloak [label={flow(17, "kcadm.sh in de container", color="#c62828")}, style=dashed, color="#c62828"];
+  beheerder -> openfga [style=dashed, color="#c62828"];
 
   db -> legende [style=invis];
 }}

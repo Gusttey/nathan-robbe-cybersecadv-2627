@@ -1,11 +1,18 @@
 # Unbreakable - Uitrol door Robbe Augustyns en Nathan Cordier
-# DEZE README IS NIET FINAAL!
 
-Starter app voor het vak Cyber Security Advanced aan AP Hogeschool.
+Project voor het vak Cyber Security Advanced aan AP Hogeschool.
 
-Unbreakable is een kleine berichtenapp. Je kiest een naam, je stuurt berichten naar anderen en je leest je inbox. De app werkt, maar is nog helemaal niet veilig. Doorheen het semester maken jullie ze beter: een pipeline en een WAF, cryptografie, inloggen, autorisatie en geheimenbeheer.
+Unbreakable is een berichtenapp voor journalisten. Je logt in, stuurt versleutelde berichten naar anderen en leest je inbox. De app vertrok van een bewust onveilige starter app en wordt doorheen het semester beter beveiligd.
 
-> **Let op:** deze app bevat bewust zwakke plekken. Gebruik ze enkel in je eigen labomgeving en nooit met echte gegevens.
+> **Let op:** dit is een labo-omgeving. Niet alle zwakke plekken zijn al opgelost (zie [het threat model](docs/threat-model.md)). Gebruik de app niet met echte gegevens.
+
+## Beveiliging per opdracht
+
+| Opdracht | Wat er bijkwam |
+|---|---|
+| 2. Pipeline en WAF | Gitleaks, Trivy en Semgrep in GitHub Actions; deploy alleen na geslaagde scans. BunkerWeb als WAF en reverse proxy met TLS. |
+| 3. Cryptografie | Berichten worden in de browser versleuteld met een one-time pad in modulo 37, met een HMAC SHA256. De server ziet alleen ciphertext. |
+| 4. Identity en autorisatie | Inloggen via Keycloak (OIDC, authorization code flow met PKCE). De API controleert het access token. Wie een bericht mag lezen of verwijderen, beslist OpenFGA. |
 
 ## Starten
 
@@ -23,12 +30,18 @@ Surf daarna naar `https://<SERVER_NAME>`. Je wordt doorgestuurd naar Keycloak om
 Gebruikers maak je aan in Keycloak. De admin console is bewust niet publiek bereikbaar, dus dat gaat met `kcadm.sh` in de container (zie hieronder). Een ontvanger moet minstens één keer ingelogd hebben voor je hem een bericht kan sturen.
 
 ```bash
+# 1. aanmelden als admin (het wachtwoord is KEYCLOAK_ADMIN_PASSWORD uit .env)
 docker compose exec keycloak /opt/keycloak/bin/kcadm.sh config credentials \
   --server http://localhost:8080/auth --realm master --user admin
+# 2. gebruiker aanmaken
 docker compose exec keycloak /opt/keycloak/bin/kcadm.sh create users -r unbreakable \
-  -s username=robbe -s enabled=true
+  -s username=robbe -s enabled=true -s email=robbe@example.com -s emailVerified=true \
+  -s firstName=Robbe -s lastName=Augustyns
+# 3. tijdelijk wachtwoord (minstens 12 tekens), te wijzigen bij de eerste login
 docker compose exec keycloak /opt/keycloak/bin/kcadm.sh set-password -r unbreakable \
   --username robbe --temporary
+# 4. controleren
+docker compose exec keycloak /opt/keycloak/bin/kcadm.sh get users -r unbreakable --fields username,enabled
 ```
 
 Stoppen doe je met `docker compose down`. Gebruik geen `docker compose down -v`: dat wist ook de databanken van Keycloak en OpenFGA en je certificaten.
@@ -61,10 +74,13 @@ app/
     js/crypto.js            versleutelen (modulo 37) en HMAC, enkel in de browser
     lib/                    Bootstrap, jQuery en oidc-client-ts
 docs/
-  threat-model.md           architectuur, data stores en dreigingen T1 tot T23
+  threat-model.md           architectuur, flows, data stores en dreigingen T1 tot T33
   architectuur.png          architectuurdiagram
   threat-model.png          threat model met de T-nummers per component
-  bron/diagrammen.py        maakt beide afbeeldingen opnieuw (vereist Graphviz)
+  login-flow.png            inloggen met de code flow en PKCE
+  autorisatie-flow.png      hoe de API de PDP raadpleegt
+  bron/diagrammen.py        maakt architectuur.png en threat-model.png (vereist Graphviz)
+  bron/sequenties.py        maakt login-flow.png en autorisatie-flow.png (vereist matplotlib)
 ```
 
 ### De API
@@ -82,7 +98,32 @@ docs/
 
 Elk verzoek naar `/api` heeft een access token van Keycloak nodig in de header `Authorization: Bearer`. De API haalt de gebruiker uit de claim `sub`. Of je een bericht mag lezen of verwijderen, vraagt de API bij elk verzoek aan OpenFGA: enkel de ontvanger leest, enkel de afzender verwijdert.
 
+Fouten: `401` als het token ontbreekt of ongeldig is, `403` als OpenFGA weigert, `503` als OpenFGA onbereikbaar is (fail closed). BunkerWeb toont voor die codes zijn eigen foutpagina.
+
 Technologie: ASP.NET Core minimal API op .NET 10, Entity Framework Core met PostgreSQL 17, en vanilla JavaScript met Bootstrap, zonder build stap.
+
+### Inloggen en autorisatie
+
+- **Identity provider:** Keycloak in een eigen container, achter BunkerWeb op `https://<SERVER_NAME>/auth`. Alleen de realm `unbreakable` en de statische bestanden zijn publiek; de admin console niet. De realm en de client `unbreakable-spa` staan in `keycloak/unbreakable-realm.json` en worden bij de eerste start geïmporteerd.
+- **SPA:** `auth.js` logt in met de authorization code flow en PKCE (oidc-client-ts). De tokens blijven in het geheugen.
+- **API (PEP):** controleert de handtekening (RS256), `iss`, `aud`, `exp`, `azp` en `typ` van het access token. De gebruiker is de claim `sub`.
+- **PDP:** OpenFGA met het model uit `authz/model.fga`. Bij een nieuw bericht schrijft de API twee tuples (`sender` en `recipient`). Lezen vraagt `can_read`, verwijderen `can_delete`. Inbox, zoeken en export gebruiken ListObjects. In de code van de API staan geen autorisatieregels.
+
+Het model testen met de [OpenFGA CLI](https://github.com/openfga/cli):
+
+```bash
+fga model test --tests authz/model.fga.yaml
+```
+
+Wijzig je `authz/model.fga`, zet het dan om naar `app/Authz/model.json` (bijvoorbeeld met `fga model transform --file authz/model.fga`). De app schrijft een gewijzigd model bij het opstarten naar OpenFGA.
+
+De autorisatie testen met curl. Kopieer het access token uit de developer tools (header `Authorization` van een verzoek naar `/api`):
+
+```bash
+curl -i -H "Authorization: Bearer $TOKEN" https://<SERVER_NAME>/api/messages/<id>
+```
+
+Alleen de ontvanger krijgt `200`; de afzender en anderen krijgen `403`.
 
 ### Versleuteling
 
